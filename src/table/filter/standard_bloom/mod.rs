@@ -109,7 +109,7 @@ impl<'a> StandardBloomFilterReader<'a> {
                 clippy::cast_possible_truncation,
                 reason = "filters in a single table tend to be a couple of megabytes of data at most, so easily fits into usize"
             )]
-            if !self.has_bit(idx as usize) {
+            if !self.inner.is_bit_enabled(idx as usize) {
                 return false;
             }
 
@@ -128,11 +128,6 @@ impl<'a> StandardBloomFilterReader<'a> {
         self.contains_hash(Self::get_hash(key))
     }
 
-    /// Returns `true` if the bit at `idx` is `1`.
-    fn has_bit(&self, idx: usize) -> bool {
-        self.inner.get(idx)
-    }
-
     /// Gets the hash of a key.
     fn get_hash(key: &[u8]) -> u64 {
         Builder::get_hash(key)
@@ -146,22 +141,24 @@ mod tests {
 
     #[test]
     fn filter_bloom_standard_serde_round_trip() -> crate::Result<()> {
-        let mut filter = Builder::with_fp_rate(10, 0.0001);
-
-        let keys = &[
+        let keys: &[&[u8]] = &[
             b"item0", b"item1", b"item2", b"item3", b"item4", b"item5", b"item6", b"item7",
             b"item8", b"item9",
         ];
 
-        for key in keys {
-            filter.set_with_hash(StandardBloomFilterReader::get_hash(*key));
-        }
+        let hashes = keys
+            .iter()
+            .map(|key| Builder::get_hash(key))
+            .collect::<Vec<_>>();
 
-        let filter_bytes = filter.build();
+        let filter = Builder::with_fp_rate(10, 0.0001);
+        let k = filter.k;
+        let m = filter.m;
+        let filter_bytes = filter.finish(&hashes);
         let filter_copy = StandardBloomFilterReader::new(&filter_bytes)?;
 
-        assert_eq!(filter.k, filter_copy.k);
-        assert_eq!(filter.m, filter_copy.m);
+        assert_eq!(k, filter_copy.k);
+        assert_eq!(m, filter_copy.m);
         assert!(!filter_copy.contains(b"asdasads"));
         assert!(!filter_copy.contains(b"item10"));
         assert!(!filter_copy.contains(b"cxycxycxy"));
@@ -171,8 +168,6 @@ mod tests {
 
     #[test]
     fn filter_bloom_standard_basic() -> crate::Result<()> {
-        let mut filter = Builder::with_fp_rate(10, 0.0001);
-
         let keys = [
             b"item0" as &[u8],
             b"item1",
@@ -186,11 +181,13 @@ mod tests {
             b"item9",
         ];
 
-        for key in &keys {
-            filter.set_with_hash(Builder::get_hash(key));
-        }
+        let hashes = keys
+            .iter()
+            .map(|key| Builder::get_hash(key))
+            .collect::<Vec<_>>();
 
-        let filter_bytes = filter.build();
+        let filter_bytes = Builder::with_fp_rate(10, 0.0001).finish(&hashes);
+
         let filter = StandardBloomFilterReader::new(&filter_bytes)?;
 
         for key in &keys {
@@ -207,15 +204,11 @@ mod tests {
         let item_count = 1_000;
         let bpk = 5.0;
 
-        let mut filter = Builder::with_bpk(item_count, bpk);
+        let hashes = (0..item_count)
+            .map(|_| Builder::get_hash(nanoid::nanoid!().as_bytes()))
+            .collect::<Vec<_>>();
 
-        for key in (0..item_count).map(|_| nanoid::nanoid!()) {
-            let key = key.as_bytes();
-
-            filter.set_with_hash(Builder::get_hash(key));
-        }
-
-        let filter_bytes = filter.build();
+        let filter_bytes = Builder::with_bpk(item_count, bpk).finish(&hashes);
         let filter = StandardBloomFilterReader::new(&filter_bytes)?;
 
         let mut false_positives = 0;
@@ -240,15 +233,11 @@ mod tests {
         let item_count = 100_000;
         let wanted_fpr = 0.1;
 
-        let mut filter = Builder::with_fp_rate(item_count, wanted_fpr);
+        let hashes = (0..item_count)
+            .map(|_| Builder::get_hash(nanoid::nanoid!().as_bytes()))
+            .collect::<Vec<_>>();
 
-        for key in (0..item_count).map(|_| nanoid::nanoid!()) {
-            let key = key.as_bytes();
-
-            filter.set_with_hash(Builder::get_hash(key));
-        }
-
-        let filter_bytes = filter.build();
+        let filter_bytes = Builder::with_fp_rate(item_count, wanted_fpr).finish(&hashes);
         let filter = StandardBloomFilterReader::new(&filter_bytes)?;
 
         let mut false_positives = 0;
@@ -274,15 +263,11 @@ mod tests {
         let item_count = 100_000;
         let wanted_fpr = 0.5;
 
-        let mut filter = Builder::with_fp_rate(item_count, wanted_fpr);
+        let hashes = (0..item_count)
+            .map(|_| Builder::get_hash(nanoid::nanoid!().as_bytes()))
+            .collect::<Vec<_>>();
 
-        for key in (0..item_count).map(|_| nanoid::nanoid!()) {
-            let key = key.as_bytes();
-
-            filter.set_with_hash(Builder::get_hash(key));
-        }
-
-        let filter_bytes = filter.build();
+        let filter_bytes = Builder::with_fp_rate(item_count, wanted_fpr).finish(&hashes);
         let filter = StandardBloomFilterReader::new(&filter_bytes)?;
 
         let mut false_positives = 0;

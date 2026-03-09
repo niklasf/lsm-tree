@@ -58,15 +58,11 @@ impl PartitionedFilterWriter {
     }
 
     fn spill_filter_partition(&mut self, key: &UserKey) -> crate::Result<()> {
-        let filter_bytes = {
-            let mut builder = self.bloom_policy.init(self.bloom_hash_buffer.len());
-
-            for hash in self.bloom_hash_buffer.drain(..) {
-                builder.set_with_hash(hash);
-            }
-
-            builder.build()
-        };
+        let filter_bytes = self
+            .bloom_policy
+            .init(self.bloom_hash_buffer.len())
+            .finish(&self.bloom_hash_buffer);
+        self.bloom_hash_buffer.clear();
 
         let header = Block::write_into(
             &mut self.final_filter_buffer,

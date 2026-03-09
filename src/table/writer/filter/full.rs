@@ -67,15 +67,7 @@ impl<W: std::io::Write + std::io::Seek> FilterWriter<W> for FullFilterWriter {
 
             let start = std::time::Instant::now();
 
-            let filter_bytes = {
-                let mut builder = self.bloom_policy.init(n);
-
-                for hash in self.bloom_hash_buffer {
-                    builder.set_with_hash(hash);
-                }
-
-                builder.build()
-            };
+            let filter_bytes = self.bloom_policy.init(n).finish(&self.bloom_hash_buffer);
 
             log::trace!(
                 "Built Bloom filter ({}B) in {:?}",
