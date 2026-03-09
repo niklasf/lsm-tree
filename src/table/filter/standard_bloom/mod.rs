@@ -9,7 +9,10 @@ pub use builder::Builder;
 use super::bit_array::BitArrayReader;
 use crate::{
     file::MAGIC_BYTES,
-    table::filter::{standard_bloom::builder::secondary_hash, FilterType},
+    table::filter::{
+        standard_bloom::builder::{fastrange, secondary_hash},
+        FilterType,
+    },
 };
 use byteorder::{LittleEndian, ReadBytesExt};
 use std::io::{Cursor, Read};
@@ -100,21 +103,16 @@ impl<'a> StandardBloomFilterReader<'a> {
     /// Will never have a false negative.
     #[must_use]
     pub fn contains_hash(&self, mut h1: u64) -> bool {
-        let mut h2 = secondary_hash(h1);
+        let h2 = secondary_hash(h1);
 
-        for i in 1..=(self.k as u64) {
-            let idx = h1 % (self.m as u64);
+        for _ in 0..self.k {
+            let idx = fastrange(self.m, h1);
 
-            #[expect(
-                clippy::cast_possible_truncation,
-                reason = "filters in a single table tend to be a couple of megabytes of data at most, so easily fits into usize"
-            )]
-            if !self.has_bit(idx as usize) {
+            if !self.has_bit(idx) {
                 return false;
             }
 
-            h1 = h1.wrapping_add(h2);
-            h2 = h2.wrapping_mul(i);
+            h1 = h1.rotate_left(5).wrapping_add(h2);
         }
 
         true
@@ -157,7 +155,7 @@ mod tests {
             filter.set_with_hash(StandardBloomFilterReader::get_hash(*key));
         }
 
-        let filter_bytes = filter.build();
+        let filter_bytes = filter.clone().build();
         let filter_copy = StandardBloomFilterReader::new(&filter_bytes)?;
 
         assert_eq!(filter.k, filter_copy.k);

@@ -5,17 +5,26 @@
 use super::super::bit_array::Builder as BitArrayBuilder;
 use crate::{file::MAGIC_BYTES, table::filter::FilterType};
 use byteorder::{LittleEndian, WriteBytesExt};
-use std::io::Write;
+use std::cmp::max;
+use std::{f64::consts::LN_2, io::Write};
 
+#[inline]
 pub fn secondary_hash(h1: u64) -> u64 {
     // Taken from https://github.com/tomtomwombat/fastbloom
-    h1.wrapping_shr(32).wrapping_mul(0x51_7c_c1_b7_27_22_0a_95)
+    h1.wrapping_mul(0x51_7c_c1_b7_27_22_0a_95)
 }
 
-#[derive(Debug)]
+#[inline]
+pub fn fastrange(m: usize, hash: u64) -> usize {
+    let idx = (((m as u128) * (hash as u128)) >> 64) as usize;
+    assert!(idx < m);
+    idx
+}
+
+#[derive(Debug, Clone)]
 pub struct Builder {
-    /// Raw bytes exposed as bit array
-    inner: BitArrayBuilder,
+    /// Header, followed by filter bits
+    inner: Vec<u8>,
 
     /// Bit count
     pub(super) m: usize,
@@ -25,39 +34,36 @@ pub struct Builder {
 }
 
 impl Builder {
-    #[expect(
-        clippy::expect_used,
-        reason = "we write into a Vec<u8>, so no I/O error can happen"
-    )]
+    const HEADER_SIZE: usize = MAGIC_BYTES.len() + 1 + 1 + 8 + 8;
+
+    fn with_n_and_bytes(n: usize, bytes: usize) -> Self {
+        assert!(bytes > 0);
+
+        let m = bytes * 8;
+        let k = max(((m as f64 / n as f64) * LN_2).round() as usize, 1);
+
+        let mut inner = vec![0u8; Self::HEADER_SIZE + bytes];
+
+        // Header
+        let header = &mut inner[..Self::HEADER_SIZE];
+        header[0..4].copy_from_slice(&MAGIC_BYTES);
+        header[4] = FilterType::StandardBloom.into();
+        header[5] = 0; // Hash type (unused)
+        header[6..14].copy_from_slice(&(m as u64).to_le_bytes());
+        header[14..22].copy_from_slice(&(k as u64).to_le_bytes());
+
+        Self { inner, m, k }
+    }
+
     #[must_use]
-    pub fn build(&self) -> Vec<u8> {
-        let mut v = vec![];
-
-        // Write header
-        v.write_all(&MAGIC_BYTES).expect("should not fail");
-
-        // NOTE: Filter type
-        v.write_u8(FilterType::StandardBloom.into())
-            .expect("should not fail");
-
-        // NOTE: Hash type (unused)
-        v.write_u8(0).expect("should not fail");
-
-        v.write_u64::<LittleEndian>(self.m as u64)
-            .expect("should not fail");
-        v.write_u64::<LittleEndian>(self.k as u64)
-            .expect("should not fail");
-        v.write_all(self.inner.bytes()).expect("should not fail");
-
-        v
+    pub fn build(self) -> Vec<u8> {
+        self.inner
     }
 
     /// Constructs a bloom filter that can hold `n` items
     /// while maintaining a certain false positive rate `fpr`.
     #[must_use]
     pub fn with_fp_rate(n: usize, fpr: f32) -> Self {
-        use std::f32::consts::LN_2;
-
         assert!(n > 0);
 
         // NOTE: Some sensible minimum
@@ -65,24 +71,7 @@ impl Builder {
 
         let m = Self::calculate_m(n, fpr);
 
-        #[expect(
-            clippy::cast_precision_loss,
-            reason = "bpk tends to be in the range of 0-50, so easily fits into u32"
-        )]
-        let bpk = (m / n) as f32;
-
-        #[expect(
-            clippy::cast_sign_loss,
-            clippy::cast_possible_truncation,
-            reason = "bpk easily fits into u32 and LN_2 < 1.0, so should still fit into a usize as well"
-        )]
-        let k = ((bpk * LN_2) as usize).max(1);
-
-        Self {
-            inner: BitArrayBuilder::with_capacity(m / 8),
-            m,
-            k,
-        }
+        Self::with_n_and_bytes(n, m.div_ceil(8))
     }
 
     /// Constructs a bloom filter that can hold `n` items
@@ -91,8 +80,6 @@ impl Builder {
     /// 10 bits per key is a sensible default.
     #[must_use]
     pub fn with_bpk(n: usize, bpk: f32) -> Self {
-        use std::f32::consts::LN_2;
-
         assert!(bpk > 0.0);
         assert!(n > 0);
 
@@ -103,27 +90,7 @@ impl Builder {
         )]
         let m = n * (bpk as usize);
 
-        #[expect(
-            clippy::cast_possible_truncation,
-            clippy::cast_sign_loss,
-            reason = "bpk easily fits into usize and LN_2 < 1.0, so should still fit into a usize as well"
-        )]
-        let k = ((bpk * LN_2) as usize).max(1);
-
-        // NOTE: Round up so we don't get too little bits
-        #[expect(
-            clippy::cast_possible_truncation,
-            clippy::cast_sign_loss,
-            clippy::cast_precision_loss,
-            reason = "m already fits, and because we divide, it should definitely fit into usize"
-        )]
-        let bytes = (m as f32 / 8.0).ceil() as usize;
-
-        Self {
-            inner: BitArrayBuilder::with_capacity(bytes),
-            m: bytes * 8,
-            k,
-        }
+        Self::with_n_and_bytes(n, m.div_ceil(8))
     }
 
     pub(crate) fn calculate_m(n: usize, fp_rate: f32) -> usize {
@@ -139,31 +106,20 @@ impl Builder {
         let numerator = n * fp_rate.ln();
         let m = -(numerator / ln2_squared);
 
-        // NOTE: Round up to next byte
-        #[expect(
-            clippy::cast_possible_truncation,
-            clippy::cast_sign_loss,
-            reason = "m already fits, and because we divide, it should definitely fit into usize"
-        )]
-        let result = ((m / 8.0).ceil() * 8.0) as usize;
-        result
+        (m.ceil() as usize).div_ceil(8) * 8
     }
 
     /// Adds the key to the filter.
     pub fn set_with_hash(&mut self, mut h1: u64) {
-        let mut h2 = secondary_hash(h1);
+        let h2 = secondary_hash(h1);
 
-        for i in 1..=(self.k as u64) {
-            let idx = h1 % (self.m as u64);
+        for _ in 0..self.k {
+            let idx = fastrange(self.m, h1);
+            let byte_idx = idx / 8;
+            let bit_idx = idx % 8;
+            self.inner[Self::HEADER_SIZE + byte_idx] |= 1 << bit_idx;
 
-            #[expect(
-                clippy::cast_possible_truncation,
-                reason = "filters tend to be pretty small, definitely less than 4 GiB, even for large tables"
-            )]
-            self.inner.enable_bit(idx as usize);
-
-            h1 = h1.wrapping_add(h2);
-            h2 = h2.wrapping_mul(i);
+            h1 = h1.rotate_left(5).wrapping_add(h2);
         }
     }
 
