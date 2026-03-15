@@ -2,6 +2,8 @@
 // This source code is licensed under both the Apache 2.0 and MIT License
 // (found in the LICENSE-* files in the repository)
 
+use xorf::BinaryFuse8Ref;
+
 use crate::table::{filter::standard_bloom::StandardBloomFilterReader, Block};
 
 #[derive(Clone)]
@@ -14,7 +16,9 @@ impl FilterBlock {
     }
 
     pub fn maybe_contains_hash(&self, hash: u64) -> crate::Result<bool> {
-        Ok(StandardBloomFilterReader::new(&self.0.data)?.contains_hash(hash))
+        use xorf::{DmaSerializable as _, Filter as _, FilterRef as _};
+        let (header, fingerprints) = self.0.data.split_at(xorf::BinaryFuse8::DESCRIPTOR_LEN);
+        Ok(BinaryFuse8Ref::from_dma(header, fingerprints).contains(&hash))
     }
 
     /// Returns the block size in bytes.
