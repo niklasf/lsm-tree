@@ -50,7 +50,7 @@ impl<W: std::io::Write + std::io::Seek> FilterWriter<W> for FullFilterWriter {
     }
 
     fn finish(
-        self: Box<Self>,
+        mut self: Box<Self>,
         file_writer: &mut sfa::Writer<ChecksummedWriter<BufWriter<File>>>,
     ) -> crate::Result<usize> {
         if self.bloom_hash_buffer.is_empty() {
@@ -58,12 +58,14 @@ impl<W: std::io::Write + std::io::Seek> FilterWriter<W> for FullFilterWriter {
         } else {
             file_writer.start("filter")?;
 
-            let n = self.bloom_hash_buffer.len();
-
             log::trace!(
-                "Constructing Bloom filter with {n} entries: {:?}",
+                "Constructing Bloom filter with {} entries: {:?}",
+                self.bloom_hash_buffer.len(),
                 self.bloom_policy,
             );
+
+            self.bloom_hash_buffer.sort_unstable();
+            self.bloom_hash_buffer.dedup();
 
             let start = std::time::Instant::now();
 
@@ -71,7 +73,7 @@ impl<W: std::io::Write + std::io::Seek> FilterWriter<W> for FullFilterWriter {
                 use xorf::DmaSerializable as _;
 
                 let bfuse =
-                    xorf::BinaryFuse8::try_from_iterator(self.bloom_hash_buffer.iter().copied())
+                    xorf::BinaryFuse8::try_from_iterator(self.bloom_hash_buffer.into_iter())
                         .expect("construct BinaryFuse8");
 
                 let mut filter_bytes = Vec::with_capacity(

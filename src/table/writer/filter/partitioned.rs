@@ -58,13 +58,15 @@ impl PartitionedFilterWriter {
     }
 
     fn spill_filter_partition(&mut self, key: &UserKey) -> crate::Result<()> {
+        self.bloom_hash_buffer.sort_unstable();
+        self.bloom_hash_buffer.dedup();
+
         let filter_bytes = {
             use xorf::DmaSerializable as _;
 
             let bfuse =
                 xorf::BinaryFuse8::try_from_iterator(self.bloom_hash_buffer.iter().copied())
                     .expect("construct BinaryFuse8");
-            self.bloom_hash_buffer.clear();
 
             let mut filter_bytes = Vec::with_capacity(
                 xorf::BinaryFuse8::DESCRIPTOR_LEN + bfuse.dma_fingerprints().len(),
