@@ -58,6 +58,8 @@ impl PartitionedFilterWriter {
     }
 
     fn spill_filter_partition(&mut self, key: &UserKey) -> crate::Result<()> {
+        todo!("not yet using partioned filters");
+
         self.bloom_hash_buffer.sort_unstable();
         self.bloom_hash_buffer.dedup();
 
@@ -149,6 +151,7 @@ impl PartitionedFilterWriter {
 
 impl<W: std::io::Write + std::io::Seek> FilterWriter<W> for PartitionedFilterWriter {
     fn use_partition_size(mut self: Box<Self>, size: u32) -> Box<dyn FilterWriter<W>> {
+        todo!("lets keep the default partition size for now");
         self.partition_size = size;
         self
     }
@@ -172,11 +175,10 @@ impl<W: std::io::Write + std::io::Seek> FilterWriter<W> for PartitionedFilterWri
     fn register_key(&mut self, key: &UserKey) -> crate::Result<()> {
         self.bloom_hash_buffer.push(Builder::get_hash(key));
 
-        self.approx_filter_size = self
-            .bloom_policy
-            .estimated_filter_size(self.bloom_hash_buffer.len());
-
-        self.last_key = Some(key.clone());
+        if self.last_key.as_ref().is_none_or(|k| k != key) {
+            self.approx_filter_size += 9;
+            self.last_key = Some(key.clone());
+        }
 
         if self.approx_filter_size >= self.partition_size as usize {
             self.spill_filter_partition(key)?;
